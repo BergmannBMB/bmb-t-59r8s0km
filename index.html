@@ -113,10 +113,11 @@ body{margin:0}
   <div class="howto">
     <span><b>Sprechen:</b> „Sprechen“ in der Blase antippen, reden, nochmal antippen (Chrome oder Edge).</span>
     <span><b>Tippen</b> geht genauso.</span>
-    <span><b>Speichern</b> passiert automatisch in diesem Browser. Zum Schluss: „Notizen an Marc“.</span>
+    <span><b>Übertragung</b> an Marc passiert automatisch, sobald du eine Blase verlässt. Kein Knopf nötig.</span>
     <span class="status" id="dbstatus"></span>
     <div class="actions">
-      <button type="button" class="btn primary" id="btn-dl">Notizen an Marc (Datei speichern)</button>
+      <span class="dim" style="font-size:13px">Nur zur Sicherung:</span>
+      <button type="button" class="btn" id="btn-dl">Datei speichern</button>
       <button type="button" class="btn" id="btn-copy">Notizen kopieren</button>
       <button type="button" class="btn" id="btn-mail">Als E-Mail öffnen</button>
     </div>
@@ -172,6 +173,29 @@ function bubble(key, meta, placeholder){
   return b;
 }
 function schedule(key){ const st = bubbles.get(key); clearTimeout(st.timer); st.timer = setTimeout(() => save(key), 800); }
+/* Automatische Übertragung an den BMB-Server; bei Fehlern Warteschlange mit Wiederholung */
+const API = 'https://178-104-9-126.nip.io/tapete', PROJEKT = 'inficon_semicon26';
+const QK = LS + '_offen';
+let offen = {}; try { offen = JSON.parse(localStorage.getItem(QK) || '{}'); } catch(e) {}
+function saveQueue(){ try { localStorage.setItem(QK, JSON.stringify(offen)); } catch(e) {} }
+async function senden(key){
+  const v = store[key]; if (!v) return;
+  const st = bubbles.get(key);
+  try {
+    const r = await fetch(API + '/notiz', {method:'POST', headers:{'Content-Type':'text/plain;charset=UTF-8'},
+      body: JSON.stringify(Object.assign({projekt:PROJEKT, key}, v))});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (store[key] === v) { delete offen[key]; saveQueue(); }
+    if (st) st.saved.textContent = 'an Marc übertragen ' + fmt(v.updated) + ' ✓';
+  } catch(e) {
+    offen[key] = 1; saveQueue();
+    if (st) st.saved.textContent = 'gespeichert, Übertragung folgt automatisch';
+  }
+  sendeStatus();
+}
+function sendeStatus(){ const n = Object.keys(offen).length; countNotes(); if (n) statusEl.textContent += ' · ' + n + ' warten auf Übertragung (keine Verbindung?)'; else statusEl.textContent += ' · alle an Marc übertragen'; }
+setInterval(() => Object.keys(offen).forEach(senden), 30000);
+window.addEventListener('online', () => Object.keys(offen).forEach(senden));
 function save(key){
   const st = bubbles.get(key);
   const prev = store[key] && store[key].text || '';
@@ -179,6 +203,23 @@ function save(key){
   store[key] = Object.assign({text: st.ta.value, updated: new Date().toISOString()}, st.meta);
   if (persist()) st.saved.textContent = 'gespeichert ' + fmt(store[key].updated);
   countNotes();
+  senden(key);
+}
+/* Beim Öffnen: Stand vom Server holen (z. B. anderer Rechner), neuere Fassung gewinnt */
+async function vomServer(){
+  try {
+    const r = await fetch(API + '/notizen?projekt=' + PROJEKT); if (!r.ok) throw 0;
+    const srv = (await r.json()).notizen || {};
+    Object.entries(srv).forEach(([k, v]) => {
+      const lokal = store[k];
+      if (!lokal || (v.updated && lokal.updated && v.updated > lokal.updated) || (!lokal.updated)) {
+        store[k] = v; const st = bubbles.get(k);
+        if (st && document.activeElement !== st.ta) { st.ta.value = v.text || ''; st.saved.textContent = 'an Marc übertragen ' + (v.updated ? fmt(v.updated) : '') + ' ✓'; }
+      }
+    });
+    Object.keys(store).forEach(k => { if (!srv[k] || (srv[k].updated || '') < (store[k].updated || '')) if ((store[k].text||'') !== ((srv[k]||{}).text||'')) offen[k] = 1; });
+    saveQueue(); persist(); Object.keys(offen).forEach(senden); sendeStatus();
+  } catch(e) { statusEl.textContent += ' · Server gerade nicht erreichbar, Notizen werden später übertragen'; }
 }
 function setMicUI(){
   bubbles.forEach((st, k) => { const on = listening && k === activeKey; st.mic.setAttribute('aria-pressed', String(on)); st.mic.lastChild.textContent = on ? 'Stopp' : 'Sprechen'; if (!on) st.partial.textContent = ''; });
@@ -211,6 +252,7 @@ function exportText(){
 }
 function initCaps(){
   countNotes();
+  vomServer();
   if (!SR) statusEl.textContent += ' · Sprechen geht nur in Chrome oder Edge, hier bitte tippen.';
   document.getElementById('btn-dl').addEventListener('click', () => {
     bubbles.forEach((st,k) => save(k));
